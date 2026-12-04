@@ -1,0 +1,82 @@
+name: Publish CANOPY
+
+'on':
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: canopy-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Import verified standalone CANOPY once
+        if: ${{ hashFiles('.canopy-source.sha256') == '' }}
+        shell: python
+        run: |
+          import gzip, hashlib, json, re
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          origin = "https://canopy-heat-studio-jh-beta.coascape.chatgpt.site/family/"
+          expected = "17b4ae3d091ed93c7e1af37a5e0c9c393542e7c45900bd4a9ff4f34d2d14ac11"
+          def read(name):
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                  raise RuntimeError("Invalid asset path")
+              request = Request(origin + name, headers={"User-Agent": "CANOPY-migration/1.0"})
+              with urlopen(request, timeout=90) as response:
+                  if response.status != 200:
+                      raise RuntimeError("Source download failed")
+                  data = response.read(64 * 1024 * 1024 + 1)
+              if len(data) > 64 * 1024 * 1024:
+                  raise RuntimeError("Source is larger than expected")
+              print(name, len(data), "bytes")
+              return data
+          parts = json.loads(read("offline-parts.json"))
+          if parts != ["offline.bin", "offline-2.bin"]:
+              raise RuntimeError("Source manifest changed")
+          html = gzip.decompress(b"".join(read(name) for name in parts))
+          actual = hashlib.sha256(html).hexdigest()
+          if len(html) != 42689721 or actual != expected:
+              raise RuntimeError("Original CANOPY integrity check failed: " + actual)
+          Path("index.html").write_bytes(html)
+          Path(".nojekyll").touch()
+          Path(".canopy-source.sha256").write_text(expected + "  index.html\n")
+          Path("README.md").write_text("# CANOPY · 폭염 대응 공간계획 도우미\n\n시간대별 그늘·보행 노출 분석과 식재 배치 비교를 제공하는 정적 웹앱입니다.\n\n이미지, 도면, 샘플 파일, 글꼴과 분석 자료는 index.html에 포함됩니다. 앱 실행에 별도 방문자 계정이나 기존 호스팅 서버가 필요하지 않습니다.\n\n## 수정 및 배포\n\nindex.html을 수정해 main 브랜치에 저장하면 GitHub Actions가 GitHub Pages에 게시합니다. 최초 이관 이후에는 저장소의 파일로 배포하며 이전 사이트에서 자료를 다시 내려받지 않습니다.\n\n.canopy-source.sha256은 최초 원본 이관의 검증 기록입니다.\n", encoding="utf-8")
+          print("Original CANOPY verified:", actual)
+      - name: Preserve complete app in this repository
+        shell: bash
+        run: |
+          git add index.html .nojekyll .canopy-source.sha256 README.md
+          if ! git diff --cached --quiet; then
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Preserve verified standalone CANOPY source"
+            git push origin HEAD:main
+          fi
+      - name: Prepare public site
+        shell: bash
+        run: |
+          mkdir -p _public
+          cp index.html _public/index.html
+          cp .nojekyll _public/.nojekyll
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _public
+      - name: Publish site
+        id: deployment
+        uses: actions/deploy-pages@v4
